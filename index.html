@@ -1484,16 +1484,62 @@
         RECENT.forEach(function (d, idx) {
           s += '<circle cx="' + X(idx) + '" cy="' + Y(d.v) + '" r="' + (idx === n - 1 ? "4.4" : "3.4") + '" fill="' + (idx === n - 1 ? drop : bar) + '"/>';
         });
+        // Price labels must never sit on the line. For each labelled point,
+        // measure where the polyline actually runs across the label's own
+        // width (adjacent segments included, which on narrow frames span
+        // neighbouring points), then try the label above and below: above
+        // clears the highest line point in that span, below clears the
+        // lowest, each by a fixed gap. The side that keeps the label closer
+        // to its point wins (peaks end up labelled above, valleys below,
+        // steep slopes on whichever side the line leaves room), provided it
+        // stays inside the frame, off the date row, and clear of the y-axis
+        // tick labels and the unit caption. The label stays centred on its
+        // point, clamped only enough to keep it inside the frame edges.
+        var plotPts = RECENT.map(function (d, idx) { return { x: X(idx), y: Y(d.v) }; });
+        var fixedBoxes = scale.ticks.map(function (tk) {
+          var ty = Y(tk) + 4;
+          return { x0: mL - 7 - String(tk).length * fS * 0.6, x1: mL - 7, y0: ty - fS * 0.75, y1: ty + fS * 0.22 };
+        });
+        fixedBoxes.push({ x0: mL, x1: mL + 72, y0: 15 - fS * 0.75, y1: 15 + fS * 0.22 });
         valueIdx.forEach(function (idx) {
           var d = RECENT[idx];
-          // Below the point, unless that would reach the date row; then above.
-          // The first label always goes above, clear of the y-axis tick labels.
-          var ly = Y(d.v) + 17;
-          if (idx === 0 || ly > H - mB + 14) ly = Y(d.v) - 10;
-          // Last price label is anchored to the inside of the right edge.
-          var anchor = idx === n - 1 ? ' text-anchor="end"' : ' text-anchor="middle"';
-          var lx = idx === n - 1 ? W - 4 : X(idx);
-          s += '<text x="' + lx + '" y="' + ly + '"' + anchor + ' font-size="' + vS + '" font-weight="600" fill="' + ink + '" font-family="IBM Plex Mono, monospace">' + fmt(d.v, 1) + '</text>';
+          var text = fmt(d.v, 1);
+          var px = plotPts[idx].x, py = plotPts[idx].y;
+          // IBM Plex Mono advance is 0.6em; pad the box a little each side.
+          var halfBox = text.length * vS * 0.6 / 2 + 3;
+          var cx = Math.max(halfBox + 2, Math.min(W - halfBox - 2, px));
+          var x0 = cx - halfBox, x1 = cx + halfBox;
+          var minY = Infinity, maxY = -Infinity;
+          for (var i = 0; i < n - 1; i++) {
+            var a = plotPts[i], b = plotPts[i + 1];
+            if (b.x < x0 || a.x > x1) continue;
+            var sx0 = Math.max(a.x, x0), sx1 = Math.min(b.x, x1);
+            var sy0 = a.y + (b.y - a.y) * (sx0 - a.x) / (b.x - a.x);
+            var sy1 = a.y + (b.y - a.y) * (sx1 - a.x) / (b.x - a.x);
+            minY = Math.min(minY, sy0, sy1);
+            maxY = Math.max(maxY, sy0, sy1);
+          }
+          if (!isFinite(minY)) { minY = py; maxY = py; }
+          var gap = 4.5, asc = vS * 0.75, desc = vS * 0.22;
+          var candidates = [
+            { baseline: minY - gap - desc, above: true },
+            { baseline: maxY + gap + asc, above: false }
+          ];
+          candidates.forEach(function (c) {
+            c.top = c.baseline - asc;
+            c.bottom = c.baseline + desc;
+            c.offset = Math.abs(py - c.baseline);
+            c.valid = c.above ? c.top >= 3 : c.bottom <= H - 10 - fS * 0.75 - 3;
+            if (c.valid) {
+              c.valid = !fixedBoxes.some(function (f) {
+                return x0 < f.x1 - 0.5 && x1 > f.x0 + 0.5 && c.top < f.y1 - 0.5 && c.bottom > f.y0 + 0.5;
+              });
+            }
+          });
+          var usable = candidates.filter(function (c) { return c.valid; });
+          var pool = usable.length ? usable : candidates;
+          var chosen = pool[0].offset <= pool[pool.length - 1].offset ? pool[0] : pool[pool.length - 1];
+          s += '<text x="' + cx.toFixed(1) + '" y="' + chosen.baseline.toFixed(1) + '" text-anchor="middle" font-size="' + vS + '" font-weight="600" fill="' + ink + '" font-family="IBM Plex Mono, monospace" stroke="var(--surface)" stroke-width="3" stroke-linejoin="round" paint-order="stroke">' + text + '</text>';
         });
         dateIdx.forEach(function (idx) {
           var anchor = idx === n - 1 ? ' text-anchor="end"' : ' text-anchor="middle"';
