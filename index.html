@@ -1426,40 +1426,106 @@
         }
       }
 
-      function buildDailySVG(mobile) {
-        var W = mobile ? 360 : 960, H = mobile ? 300 : 260;
-        var mL = mobile ? 36 : 58, mR = mobile ? 8 : 18, mT = 26, mB = 38;
+      // Daily chart ("18 phiên gần nhất"): one SVG sized to the actual frame
+      // width (1 unit = 1px), so label thinning follows the frame, not a fixed
+      // viewBox that gets scaled down. The y scale is derived from the current
+      // 18 sessions on every render: min/max plus padding, rounded out to
+      // round grid steps (5 or 10 USD/barrel), so the axis follows the data
+      // when later sessions shift the price level instead of staying fixed.
+      function dailyYScale() {
+        var vals = RECENT.map(function (d) { return d.v; });
+        var lo = Math.min.apply(null, vals), hi = Math.max.apply(null, vals);
+        var range = Math.max(hi - lo, 1);
+        var rawStep = range / 4;
+        var step = rawStep <= 5 ? 5 : 10;
+        var pad = Math.max(range * 0.15, step * 0.5);
+        var yMin = Math.floor((lo - pad) / step) * step;
+        var yMax = Math.ceil((hi + pad) / step) * step;
+        while (yMax - yMin < step * 4) { yMin -= step; yMax += step; }
+        var ticks = [];
+        for (var t = yMin; t <= yMax; t += step) ticks.push(t);
+        return { yMin: yMin, yMax: yMax, ticks: ticks };
+      }
+      function buildDailySVG(W) {
+        var n = RECENT.length;
+        var H = W < 560 ? 300 : 260;
+        // mR reserves room at the right edge so the last point and its labels
+        // sit inside the frame instead of being clipped.
+        var mL = 42, mR = 30, mT = 28, mB = 36;
         var pw = W - mL - mR, ph = H - mT - mB;
-        var yMin = 130, yMax = 175;
-        var ticks = [130, 145, 160, 175];
-        function X(i) { return mL + (pw / (RECENT.length - 1)) * i; }
+        var scale = dailyYScale(), yMin = scale.yMin, yMax = scale.yMax;
+        function X(i) { return mL + (pw / (n - 1)) * i; }
         function Y(v) { return mT + ph - ((v - yMin) / (yMax - yMin)) * ph; }
         var mut = cssVar("--ink"), line = cssVar("--line"), ink = cssVar("--ink"), bar = cssVar("--bar"), drop = cssVar("--drop");
-        var fS = mobile ? 12.5 : 13.5, vS = mobile ? 12.5 : 13;
-        var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Đường giá nhiên liệu bay 17 phiên gần nhất, USD mỗi thùng">';
-        ticks.forEach(function (tk) {
+        var fS = W < 560 ? 12.5 : 13, vS = fS;
+        // Thin the date labels to the frame width: keep one label per stride so
+        // neighbouring labels are at least 56px apart, always keep the first
+        // and last day, and drop any label that would crowd the last day.
+        var stepX = pw / (n - 1);
+        var stride = Math.max(1, Math.ceil(56 / stepX));
+        var dateIdx = [];
+        for (var i = 0; i < n; i += stride) dateIdx.push(i);
+        if (dateIdx[dateIdx.length - 1] !== n - 1) dateIdx.push(n - 1);
+        dateIdx = dateIdx.filter(function (idx) {
+          return idx === 0 || idx === n - 1 || X(n - 1) - X(idx) >= 56;
+        });
+        // Price labels: every point when they fit side by side, otherwise the
+        // same thinned set as the dates (first and last always included).
+        var valueIdx = stepX >= 47 ? RECENT.map(function (d, idx) { return idx; }) : dateIdx;
+        var s = '<svg class="chart" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="Đường giá nhiên liệu bay 18 phiên gần nhất, USD mỗi thùng">';
+        scale.ticks.forEach(function (tk) {
           var y = Y(tk);
           s += '<line x1="' + mL + '" y1="' + y + '" x2="' + (W - mR) + '" y2="' + y + '" stroke="' + line + '"/>';
-          s += '<text x="' + (mL - 6) + '" y="' + (y + 4) + '" text-anchor="end" font-size="' + fS + '" fill="' + mut + '" font-family="IBM Plex Mono, monospace">' + tk + '</text>';
+          s += '<text x="' + (mL - 7) + '" y="' + (y + 4) + '" text-anchor="end" font-size="' + fS + '" fill="' + mut + '" font-family="IBM Plex Mono, monospace">' + tk + '</text>';
         });
-        s += '<text x="' + mL + '" y="14" font-size="' + fS + '" fill="' + mut + '" font-weight="700">USD/thùng</text>';
-        var pts = RECENT.map(function (d, i) { return X(i).toFixed(1) + "," + Y(d.v).toFixed(1); }).join(" ");
+        s += '<text x="' + mL + '" y="15" font-size="' + fS + '" fill="' + mut + '" font-weight="700">USD/thùng</text>';
+        var pts = RECENT.map(function (d, idx) { return X(idx).toFixed(1) + "," + Y(d.v).toFixed(1); }).join(" ");
         s += '<polyline points="' + pts + '" fill="none" stroke="' + bar + '" stroke-width="2.6" stroke-linejoin="round" stroke-linecap="round"/>';
-        RECENT.forEach(function (d, i) {
-          s += '<circle cx="' + X(i) + '" cy="' + Y(d.v) + '" r="' + (i === RECENT.length - 1 ? "4.4" : "3.4") + '" fill="' + (i === RECENT.length - 1 ? drop : bar) + '"/>';
-          if (!mobile || i === 0 || i === 6 || i === RECENT.length - 1) {
-            var dy = d.v >= 160 ? -9 : 16;
-            s += '<text x="' + X(i) + '" y="' + (Y(d.v) + dy) + '" text-anchor="middle" font-size="' + vS + '" font-weight="600" fill="' + ink + '" font-family="IBM Plex Mono, monospace">' + fmt(d.v, 1) + '</text>';
-          }
-          s += '<text x="' + X(i) + '" y="' + (H - 12) + '" text-anchor="middle" font-size="' + fS + '" fill="' + mut + '">' + d.d + '</text>';
+        RECENT.forEach(function (d, idx) {
+          s += '<circle cx="' + X(idx) + '" cy="' + Y(d.v) + '" r="' + (idx === n - 1 ? "4.4" : "3.4") + '" fill="' + (idx === n - 1 ? drop : bar) + '"/>';
+        });
+        valueIdx.forEach(function (idx) {
+          var d = RECENT[idx];
+          // Below the point, unless that would reach the date row; then above.
+          // The first label always goes above, clear of the y-axis tick labels.
+          var ly = Y(d.v) + 17;
+          if (idx === 0 || ly > H - mB + 14) ly = Y(d.v) - 10;
+          // Last price label is anchored to the inside of the right edge.
+          var anchor = idx === n - 1 ? ' text-anchor="end"' : ' text-anchor="middle"';
+          var lx = idx === n - 1 ? W - 4 : X(idx);
+          s += '<text x="' + lx + '" y="' + ly + '"' + anchor + ' font-size="' + vS + '" font-weight="600" fill="' + ink + '" font-family="IBM Plex Mono, monospace">' + fmt(d.v, 1) + '</text>';
+        });
+        dateIdx.forEach(function (idx) {
+          var anchor = idx === n - 1 ? ' text-anchor="end"' : ' text-anchor="middle"';
+          var lx = idx === n - 1 ? W - 4 : X(idx);
+          s += '<text x="' + lx + '" y="' + (H - 10) + '"' + anchor + ' font-size="' + fS + '" fill="' + mut + '">' + RECENT[idx].d + '</text>';
         });
         s += "</svg>";
         return s;
       }
+      function dailyChartWidth(host) {
+        if (host.clientWidth > 0) return Math.round(host.clientWidth);
+        // Panel is hidden (tab not open yet): estimate the frame width from
+        // the viewport and the page layout (main max-width/padding, card
+        // padding/border). A ResizeObserver re-renders at the exact width
+        // once the panel becomes visible.
+        var vw = window.innerWidth || 960;
+        var content = Math.min(vw, 1060);
+        var w = vw <= 760 ? content - 20 - 26 : content - 36 - 42;
+        return Math.max(260, Math.round(w));
+      }
       function renderDailyChart() {
         var host = document.getElementById("dailyHost");
         if (!host) return;
-        host.innerHTML = '<div class="cv-desktop">' + buildDailySVG(false) + '</div><div class="cv-mobile">' + buildDailySVG(true) + '</div>';
+        host.innerHTML = buildDailySVG(dailyChartWidth(host));
+        if (window.ResizeObserver && !window.__dailyChartRO) {
+          var lastW = host.clientWidth;
+          window.__dailyChartRO = new ResizeObserver(function () {
+            var w = host.clientWidth;
+            if (w > 0 && Math.abs(w - lastW) > 1) { lastW = w; renderDailyChart(); }
+          });
+          window.__dailyChartRO.observe(host);
+        }
       }
 
       function renderTable() {
